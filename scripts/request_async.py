@@ -1,0 +1,17 @@
+import requests
+
+# python scripts/request_async.py
+
+data = {
+    "comp_id": "NODE-042",
+    "bot_part": "PROXY_SERVICE",
+    "session_info": "sess_111",
+    "log_text": "14:22:01:450 => ERROR - [WinSock] Connection reset by peer (10054) on port 8200",
+    "provider": "ollama"
+}
+
+resp = requests.get("http://127.0.0.1:8200/health")
+print(resp.status_code, resp.json())
+
+resp = requests.post("http://127.0.0.1:8200/api/v1/analyze-async", json=data)
+print(resp.status_code, resp.text)
