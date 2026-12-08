@@ -1,7 +1,9 @@
 import os
 import json
-import httpx
 import uuid
+import hashlib
+import httpx
+import redis.asyncio as redis
 
 from fastapi import FastAPI, HTTPException, BackgroundTasks
 
@@ -20,16 +22,18 @@ from google.genai import types
 # Swagger: http://127.0.0.1:8200/docs
 
 
-# Тимчасове сховище результатів у пам'яті (на Кроці 3-4 замінимо на Redis та БД)
-tasks_storage: dict[str, dict] = {}
-
-
 load_dotenv()
+
+
+# Підключення до Redis (переконайся, що у WSL Ubuntu запущено: sudo service redis-server start)
+REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379/0")
+redis_client = redis.from_url(REDIS_URL, decode_responses=True)
+
 
 app = FastAPI(
     title="AI Log & Incident Analyzer",
     description="REST API для автоматичного аналізу системних логів за допомогою локальних (Ollama) та хмарних (Gemini) LLM.",
-    version="1.0.0"
+    version="1.1.0"
 )
 
 
@@ -64,7 +68,16 @@ class AnalysisResponse(BaseModel):
     recommended_action: str
 
 
-# 2. Допоміжні функції для роботи з LLM
+# 2. Допоміжні функції для роботи з LLM та кешем
+def get_log_hash(bot_part: str, log_text: str) -> str:
+    """
+    Створює унікальний SHA-256 відбиток помилки для дедуплікації (ігноруючи час до '=>')
+    """
+    clean_msg = log_text.split("=>")[-1].strip() if "=>" in log_text else log_text.strip()
+    raw_key = f"{bot_part}:{clean_msg}"
+    return hashlib.sha256(raw_key.encode("utf-8")).hexdigest()
+
+
 def build_prompt(req: LogRequest) -> str:
     return f"""
 Ти — досвідчений DevOps та системний інженер. Проаналізуй цей лог помилки.
@@ -128,7 +141,7 @@ def analyze_with_gemini(prompt: str) -> dict:
         raise HTTPException(status_code=502, detail=f"Помилка Gemini API: {str(e)}")
 
 
-# Основний ендпоінт
+# 3. Синхронний ендпоінт (залишений для зворотної сумісності з юніт-тестами)
 @app.post("/api/v1/analyze", response_model=AnalysisResponse)
 async def analyze_log(request: LogRequest):
     """
@@ -150,20 +163,37 @@ async def analyze_log(request: LogRequest):
     )
 
 
-# 1. Функція, яка виконуватиметься у фоні ПІСЛЯ відповіді клієнту
+# 4. Функція, яка виконуватиметься у фоні ПІСЛЯ відповіді клієнту
 async def process_log_in_background(task_id: str, request: LogRequest):
-    tasks_storage[task_id]["status"] = "processing"
-    prompt = build_prompt(request)
+    await redis_client.setex(
+        f"task:{task_id}",
+        86400,
+        json.dumps({"status": "processing", "comp_id": request.comp_id, "bot_part": request.bot_part})
+    )
+
+    log_hash = get_log_hash(request.bot_part, request.log_text)
+    cache_key = f"llm_cache:{request.provider}:{log_hash}"
 
     try:
-        if request.provider == "ollama":
-            result = await analyze_with_ollama(prompt)
+        cached_result = await redis_client.get(cache_key)
+        if cached_result:
+            result = json.loads(cached_result)
+            from_cache = True
+
         else:
-            result = analyze_with_gemini(prompt)
+            prompt = build_prompt(request)
+            if request.provider == "ollama":
+                result = await analyze_with_ollama(prompt)
+            else:
+                result = analyze_with_gemini(prompt)
+
+            await redis_client.setex(cache_key, 86400, json.dumps(result))
+            from_cache = False
 
         final_data = {
             "task_id": task_id,
             "status": "completed",
+            "from_cache": from_cache,
             "comp_id": request.comp_id,
             "bot_part": request.bot_part,
             "provider_used": request.provider,
@@ -172,7 +202,7 @@ async def process_log_in_background(task_id: str, request: LogRequest):
             "recommended_action": result.get("recommended_action", "Потрібна ручна перевірка"),
         }
 
-        tasks_storage[task_id] = final_data
+        await redis_client.setex(f"task:{task_id}", 86400, json.dumps(final_data))
 
         # Якщо клієнт передав callback_url — відправляємо йому результат POST-запитом!
         if request.callback_url:
@@ -183,23 +213,24 @@ async def process_log_in_background(task_id: str, request: LogRequest):
                     print(f"[Webhook Error] Не вдалося доставити на {request.callback_url}: {hook_err}")
 
     except Exception as e:
-        tasks_storage[task_id] = {
-            "status": "failed",
-            "error": str(e)
-        }
+        await redis_client.setex(
+            f"task:{task_id}",
+            86400,
+            json.dumps({"status": "failed", "error": str(e)})
+        )
 
 
-# 2. Ендпоінт швидкого прийому логу (повертає 202 Accepted миттєво)
+# 5. Ендпоінт швидкого прийому логу (повертає 202 Accepted миттєво)
 @app.post("/api/v1/analyze-async", status_code=202)
 async def analyze_log_async(request: LogRequest, background_tasks: BackgroundTasks):
     task_id = str(uuid.uuid4())
 
-    # Створюємо запис зі статусом 'queued'
-    tasks_storage[task_id] = {
+    initial_data = {
         "status": "queued",
         "comp_id": request.comp_id,
         "bot_part": request.bot_part
     }
+    await redis_client.setex(f"task:{task_id}", 86400, json.dumps(initial_data))
 
     # Додаємо важку задачу у фонову чергу FastAPI
     background_tasks.add_task(process_log_in_background, task_id, request)
@@ -211,13 +242,15 @@ async def analyze_log_async(request: LogRequest, background_tasks: BackgroundTas
     }
 
 
-# 3. Ендпоінт для перевірки результату за task_id
+# 6. Ендпоінт для перевірки результату за task_id
 @app.get("/api/v1/tasks/{task_id}")
 async def get_task_status(task_id: str):
-    task = tasks_storage.get(task_id)
-    if not task:
+    raw_task = await redis_client.get(f"task:{task_id}")
+
+    if not raw_task:
         raise HTTPException(status_code=404, detail="Задачу з таким ID не знайдено")
-    return {"task_id": task_id, **task}
+
+    return {"task_id": task_id, **json.loads(raw_task)}
 
 
 @app.get("/health")

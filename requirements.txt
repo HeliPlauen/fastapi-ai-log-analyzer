@@ -5,4 +5,6 @@ httpx>=0.27.0
 python-dotenv>=1.0.1
 google-genai>=1.0.0
 pytest
-redist
+redis
+sqlalchemy
+aiosqlite
