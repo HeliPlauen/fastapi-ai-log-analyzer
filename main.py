@@ -5,7 +5,7 @@ import hashlib
 import httpx
 import redis.asyncio as redis
 
-from fastapi import FastAPI, HTTPException, BackgroundTasks
+from fastapi import FastAPI, HTTPException, BackgroundTasks, Query
 
 from typing import Literal, Optional
 from pydantic import BaseModel, Field, HttpUrl
@@ -13,6 +13,12 @@ from pydantic import BaseModel, Field, HttpUrl
 from dotenv import load_dotenv
 from google import genai
 from google.genai import types
+
+from contextlib import asynccontextmanager
+from sqlalchemy import select
+from database import AsyncSessionLocal, IncidentLog, init_db
+
+from datetime import datetime, timezone
 
 
 # pip install -r requirements.txt
@@ -30,10 +36,17 @@ REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379/0")
 redis_client = redis.from_url(REDIS_URL, decode_responses=True)
 
 
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    await init_db()
+    yield
+
+
 app = FastAPI(
     title="AI Log & Incident Analyzer",
     description="REST API для автоматичного аналізу системних логів за допомогою локальних (Ollama) та хмарних (Gemini) LLM.",
-    version="1.1.0"
+    version="1.2.0",
+    lifespan=lifespan
 )
 
 
@@ -66,6 +79,34 @@ class AnalysisResponse(BaseModel):
     severity: str
     root_cause: str
     recommended_action: str
+
+
+async def save_incident_to_db(log_hash: str, req: LogRequest, result: dict):
+    async with AsyncSessionLocal() as session:
+        stmt = select(IncidentLog).where(IncidentLog.log_hash == log_hash)
+        existing = (await session.execute(stmt)).scalar_one_or_none()
+
+        if existing:
+            # Якщо такий інцидент уже був — просто збільшуємо лічильник повторів!
+            existing.occurrence_count += 1
+            existing.last_seen = datetime.now(timezone.utc).replace(tzinfo=None)
+            existing.comp_id = req.comp_id
+        else:
+            # Якщо це нова помилка — створюємо новий запис у базі
+            new_incident = IncidentLog(
+                log_hash=log_hash,
+                comp_id=req.comp_id,
+                bot_part=req.bot_part,
+                severity=result.get("severity", "UNKNOWN"),
+                raw_log=req.log_text,
+                root_cause=result.get("root_cause", "Не визначено"),
+                recommended_action=result.get("recommended_action", "Потрібна ручна перевірка"),
+                provider_used=req.provider,
+                occurrence_count=1
+            )
+            session.add(new_incident)
+
+        await session.commit()
 
 
 # 2. Допоміжні функції для роботи з LLM та кешем
@@ -202,6 +243,7 @@ async def process_log_in_background(task_id: str, request: LogRequest):
             "recommended_action": result.get("recommended_action", "Потрібна ручна перевірка"),
         }
 
+        await save_incident_to_db(log_hash, request, result)
         await redis_client.setex(f"task:{task_id}", 86400, json.dumps(final_data))
 
         # Якщо клієнт передав callback_url — відправляємо йому результат POST-запитом!
@@ -251,6 +293,20 @@ async def get_task_status(task_id: str):
         raise HTTPException(status_code=404, detail="Задачу з таким ID не знайдено")
 
     return {"task_id": task_id, **json.loads(raw_task)}
+
+
+# 7. Ендпоінт для перегляду історії інцидентів (із фільтрацією за критичністю)
+@app.get("/api/v1/incidents")
+async def list_incidents(
+    severity: Optional[str] = Query(default=None, description="Фільтр за рівнем: LOW, MEDIUM, HIGH, CRITICAL"),
+    limit: int = Query(default=20, le=100)
+):
+    async with AsyncSessionLocal() as session:
+        stmt = select(IncidentLog).order_by(IncidentLog.last_seen.desc()).limit(limit)
+        if severity:
+            stmt = stmt.where(IncidentLog.severity == severity.upper())
+        rows = (await session.execute(stmt)).scalars().all()
+        return rows
 
 
 @app.get("/health")

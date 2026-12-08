@@ -153,6 +153,8 @@ activemq-data/
 .env
 .envrc
 .venv
+.venv/
+venv/
 env/
 venv/
 ENV/
@@ -224,3 +226,8 @@ __marimo__/
 
 # MINE
 .idea
+.pytest_cache/
+*.py[cod]
+*.db
+*.sqlite3
+.env

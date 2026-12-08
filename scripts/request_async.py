@@ -7,7 +7,8 @@ data = {
     "bot_part": "PROXY_SERVICE",
     "session_info": "sess_111",
     "log_text": "14:22:01:450 => ERROR - [WinSock] Connection reset by peer (10054) on port 8200",
-    "provider": "ollama"
+    "provider": "ollama",
+    "callback_url": "http://127.0.0.1:9000/webhook/result"
 }
 
 resp = requests.get("http://127.0.0.1:8200/health")
