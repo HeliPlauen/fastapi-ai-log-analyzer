@@ -9,3 +9,4 @@ redis
 sqlalchemy
 aiosqlite
 greenlet
+asyncpg
