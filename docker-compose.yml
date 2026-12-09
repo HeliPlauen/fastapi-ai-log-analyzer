@@ -8,8 +8,7 @@ services:
     environment:
       - REDIS_URL=redis://redis:6379/0
       - DATABASE_URL=postgresql+asyncpg://postgres:postgres@db:5432/incidents
-      #- OLLAMA_URL=http://docker.internal
-      - OLLAMA_URL=http://172.20.16.1:11434/api/generate
+      - OLLAMA_URL=http://docker.internal
     depends_on:
       - redis
       - db
