@@ -27,6 +27,11 @@ An asynchronous REST API microservice built with **FastAPI** for automated syste
    ```
    *(Optional: add your `GEMINI_API_KEY` to `.env` if you plan to use the cloud provider).*
 
+1a. **OPTIONAL: If using WSL**
+   ```bash
+   cd /mnt/c/path_to_project_dir
+   ```
+
 2. **Ensure local Ollama is running (for local inference):**
    ```bash
    ollama run qwen2.5:3b

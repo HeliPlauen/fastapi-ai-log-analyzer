@@ -21,9 +21,7 @@ from database import AsyncSessionLocal, IncidentLog, init_db
 from datetime import datetime, timezone
 
 
-# pip install -r requirements.txt
-
-# uvicorn main:app --host 0.0.0.0 --port 8200 --reload
+# cd /mnt/c/AAA_OLEG_AAA/GIT-REPOS/fastapi-ai-log-analyzer
 
 # Swagger: http://127.0.0.1:8200/docs
 
