@@ -36,9 +36,60 @@ REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379/0")
 redis_client = redis.from_url(REDIS_URL, decode_responses=True)
 
 
+# Глобальний стан для перевикористання клієнта та робочої моделі
+_gemini_client: genai.Client | None = None
+_active_gemini_model: str | None = None
+
+def get_gemini_client() -> genai.Client | None:
+    global _gemini_client
+    api_key = os.getenv("GEMINI_API_KEY")
+    if not api_key:
+        return None
+    if _gemini_client is None:
+        _gemini_client = genai.Client(
+            api_key=api_key,
+            http_options=types.HttpOptions(timeout=10000)  # 10 сек таймаут для швидкої перевірки
+        )
+    return _gemini_client
+
+async def resolve_active_gemini_model():
+    """
+    Викликається один раз при старті сервера: перевіряє модель з .env або знаходить першу живу.
+    """
+    global _active_gemini_model
+    client = get_gemini_client()
+    if not client:
+        print("[Gemini] GEMINI_API_KEY не задано, хмарний провайдер вимкнено.")
+        return
+
+    preferred_model = os.getenv("GEMINI_MODEL", "gemini-3.5-flash")
+    candidates = [preferred_model]
+
+    # Додаємо запасні швидкі flash-моделі зі списку доступних для ключа
+    async for m in await client.aio.models.list():
+        name = m.name.replace("models/", "")
+        if "gemini" in name and "flash" in name and name not in candidates:
+            candidates.append(name)
+
+    for model_name in candidates:
+        try:
+            await client.aio.models.generate_content(
+                model=model_name,
+                contents="ping"
+            )
+            _active_gemini_model = model_name
+            print(f"[Gemini] Активна модель визначена на старті: {_active_gemini_model}")
+            return
+        except Exception:
+            print(f"[Gemini] Модель {model_name} недоступна, перевіряємо наступну...")
+
+    print("[Gemini] Увага: жодна модель Gemini зараз не відповідає.")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     await init_db()
+    await resolve_active_gemini_model()
     yield
 
 
@@ -162,24 +213,20 @@ async def analyze_with_ollama(prompt: str) -> dict:
             raise HTTPException(status_code=502, detail="Не вдалося розпарсити JSON від Ollama")
 
 
-def analyze_with_gemini(prompt: str) -> dict:
-    api_key = os.getenv("GEMINI_API_KEY")
-    if not api_key:
-        raise HTTPException(status_code=500, detail="GEMINI_API_KEY не налаштовано в середовищі")
+async def analyze_with_gemini(prompt: str) -> dict:
+    client = get_gemini_client()
+    if not client or not _active_gemini_model:
+        raise HTTPException(status_code=503, detail="Gemini API не налаштовано або всі моделі недоступні")
 
-    client = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=15000))
     try:
-        response = client.models.generate_content(
-            model="gemini-3.1-flash-lite",
+        response = await client.aio.models.generate_content(
+            model=_active_gemini_model,
             contents=prompt,
-            config=types.GenerateContentConfig(
-                response_mime_type="application/json"  # Гарантований JSON від Gemini
-            )
+            config=types.GenerateContentConfig(response_mime_type="application/json")
         )
         return json.loads(response.text)
-
     except Exception as e:
-        raise HTTPException(status_code=502, detail=f"Помилка Gemini API: {str(e)}")
+        raise HTTPException(status_code=502, detail=f"Помилка Gemini API ({_active_gemini_model}): {str(e)}")
 
 
 # 3. Синхронний ендпоінт (залишений для зворотної сумісності з юніт-тестами)
@@ -193,7 +240,7 @@ async def analyze_log(request: LogRequest):
     if request.provider == "ollama":
         result = await analyze_with_ollama(prompt)
     else:
-        result = analyze_with_gemini(prompt)
+        result = await analyze_with_gemini(prompt)
 
     return AnalysisResponse(
         service_name=request.bot_part,
@@ -226,7 +273,7 @@ async def process_log_in_background(task_id: str, request: LogRequest):
             if request.provider == "ollama":
                 result = await analyze_with_ollama(prompt)
             else:
-                result = analyze_with_gemini(prompt)
+                result = await analyze_with_gemini(prompt)
 
             await redis_client.setex(cache_key, 86400, json.dumps(result))
             from_cache = False
