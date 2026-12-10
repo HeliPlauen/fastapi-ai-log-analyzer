@@ -231,3 +231,6 @@ __marimo__/
 *.db
 *.sqlite3
 .env
+docker-compose.comp.yml
+docker-compose.laptop.yml
+docker-compose.pure.yml

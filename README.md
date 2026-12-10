@@ -27,7 +27,7 @@ An asynchronous REST API microservice built with **FastAPI** for automated syste
    ```
    *(Optional: add your `GEMINI_API_KEY` to `.env` if you plan to use the cloud provider).*
 
-1a. **OPTIONAL: If using WSL**
+1a. **OPTIONAL: If using WSL (example - 'cd /mnt/c/AAA_OLEG_AAA/GIT-REPOS/fastapi-ai-log-analyzer')**
    ```bash
    cd /mnt/c/path_to_project_dir
    ```
@@ -43,7 +43,7 @@ An asynchronous REST API microservice built with **FastAPI** for automated syste
    ```
 
 4. **Explore Interactive API Docs:**
-   Open [http://127.0.0](http://127.0.0) in your browser.
+   Open [http://127.0.0.1:8200/docs](http://127.0.0.1:8200/docs) in your browser.
 
 ## Local Development (Without Docker)
 
@@ -69,3 +69,15 @@ An asynchronous REST API microservice built with **FastAPI** for automated syste
 * **End-to-End Webhook Demo:**
   1. Start the mock webhook receiver: `python examples/webhook_receiver.py` (listens on port `9000`).
   2. Send a sample log payload: `python examples/send_test_log.py`.
+
+## Troubleshooting (Windows WSL2)
+
+1. **Allow virtual traffic through the virtual WSL adopter. Part-1.**
+```bash
+New-NetFirewallRule -DisplayName "Ollama WSL" -Direction Inbound -LocalPort 11434 -Protocol TCP -Action Allow
+```
+
+2. **Allow virtual traffic through the virtual WSL adopter. Part-1.**
+```bash
+Set-NetFirewallProfile -DisabledInterfaceAliases "vEthernet (WSL)"
+```

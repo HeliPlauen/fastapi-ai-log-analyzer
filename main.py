@@ -21,11 +21,7 @@ from database import AsyncSessionLocal, IncidentLog, init_db
 from datetime import datetime, timezone
 
 
-# cd /mnt/c/AAA_OLEG_AAA/GIT-REPOS/fastapi-ai-log-analyzer
-
-# Swagger: http://127.0.0.1:8200/docs
-
-
+# Load environment variables
 load_dotenv()
 
 
